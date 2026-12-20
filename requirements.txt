@@ -16,5 +16,11 @@ beautifulsoup4
 fastembed
 chromadb
 
+# step 4: answers (LLM) and the Streamlit chat app
+groq
+ollama
+anthropic
+streamlit==1.68.0
+
 # tests
 pytest
