@@ -1,0 +1,49 @@
+question,expected_notebooks
+How do Python decorators work and what is a namespace?,18
+What is the difference between an iterator and a generator?,19;20
+How do I handle exceptions with try except finally?,17
+How do I read and write text files in Python?,16
+What is inheritance and polymorphism in object oriented programming?,10;11;12
+How does numpy broadcasting work?,22;23;24
+How do I group rows and aggregate values in pandas?,30
+How do I merge or join two dataframes?,31
+How to plot a heatmap and pairplot with seaborn?,43;44;45
+What are window functions like ROW_NUMBER and RANK in SQL?,67;69
+How do subqueries work in SQL?,64
+What is database normalization?,72
+What does the central limit theorem say?,80
+How do I perform a chi square test?,84
+What is a p-value and how does a t-test work?,82;83
+What are the assumptions of linear regression?,99
+What is multicollinearity and how do I detect it?,100
+Why does lasso regression make some coefficients exactly zero?,109;110
+What is the bias variance trade-off?,104
+How does K nearest neighbours classify a point?,113;114
+What are precision recall and F1 score?,116
+How does PCA use eigenvectors?,118;119
+What is k-fold cross validation and data leakage?,121a;121b
+How does the kernel trick work in SVM?,128
+How is a decision tree pruned to avoid overfitting?,131
+How does bagging reduce variance?,137;138;139
+How does random forest choose features at each split?,140;141
+How does gradient boosting work for regression?,142;143
+What are the important hyperparameters of XGBoost?,147;148;149;150
+How to impute missing values with KNN imputer or iterative imputer?,133a;133b;134a;134b;134c;135a;135b;158;159;160
+How do I use sklearn ColumnTransformer and Pipeline together?,153;154
+How to handle an imbalanced dataset with SMOTE?,165;166;167
+How do I tune hyperparameters with Optuna?,170;258
+How does DVC version data and build pipelines?,183;184;186;187
+How do I track experiments with MLflow?,190;191;192;193-194
+What is continuous integration in MLOps?,198;199;200
+What is a Docker image and container?,201
+How do prompt templates and chains work in LangChain?,203;204;205;206;207;208;209
+What is LangGraph and how do nodes and edges work?,210
+What is the Model Context Protocol MCP?,211
+How do I run a local LLM with Ollama?,214
+How do I build an API with FastAPI?,220
+How does autograd compute gradients in PyTorch?,251
+How do Dataset and DataLoader classes work in PyTorch?,254
+How does transfer learning work with a pretrained CNN?,260
+How do I scrape a website with BeautifulSoup?,231;232;233;234;235;236
+What is positional encoding in transformers?,175
+How does a bidirectional RNN work?,173

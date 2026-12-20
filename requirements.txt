@@ -12,5 +12,9 @@ google-auth-oauthlib
 # step 2: notebook cleaning
 beautifulsoup4
 
+# step 3: chunks, embeddings and vector store
+fastembed
+chromadb
+
 # tests
 pytest
