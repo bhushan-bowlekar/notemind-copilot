@@ -32,6 +32,16 @@ this." and, if helpful, name the closest topic that the sources do cover.
 a fenced code block.
 """
 
+REWRITE_PROMPT = """\
+You rewrite follow-up questions for a search engine over study notebooks.
+Given a short chat and a follow-up message, write ONE standalone question \
+that keeps the exact topic from the chat (for example replace "that algo" \
+with the algorithm's name). If the follow-up is already standalone, \
+return it unchanged. Output only the question, nothing else.
+"""
+REWRITE_ANSWER_CHARS = 600
+MAX_QUESTION_CHARS = 300
+
 CITATION = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 DOUBLE_CITATION = re.compile(r"\[\[(\d+(?:\s*,\s*\d+)*)\]\]")
 LENTICULAR_CITATION = re.compile(r"\u3010(\d+)[^\u3011]*\u3011")
@@ -73,51 +83,77 @@ def dedupe(hits, k):
 
 
 def retrieve(question, k=DEFAULT_K, kind=None, notebook=None,
-             search_fn=search, previous=None):
+             search_fn=search):
     """Find the chunks that best match the question.
 
     Asks the vector store for ``2 * k`` hits and removes overlapping ones.
-    For a follow-up (``previous`` given) it also searches with the
-    previous question added, so "explain that more simply" still finds
-    the right notes, and merges both lists by score.
 
     Args:
-        question: The user's question.
+        question: The (standalone) question to search for.
         k: Number of sources to return.
         kind: Optional ``"practice"`` / ``"task"`` filter.
         notebook: Optional ``notebook_id`` filter.
         search_fn: Search function (replaced in tests).
-        previous: The previous user question, or None.
 
     Returns:
         list: Up to ``k`` search hits, best first.
     """
-    queries = [question]
-    if previous:
-        queries.append(f"{previous}\n{question}")
-    best = {}
-    for query in queries:
-        for hit in search_fn(query, k=2 * k, kind=kind, notebook=notebook):
-            old = best.get(hit["chunk_id"])
-            if old is None or hit["score"] > old["score"]:
-                best[hit["chunk_id"]] = hit
-    ranked = sorted(best.values(), key=lambda h: h["score"], reverse=True)
-    return dedupe(ranked, k)
+    return dedupe(search_fn(question, k=2 * k, kind=kind,
+                            notebook=notebook), k)
 
 
-def last_question(history):
-    """Return the most recent user message in the history.
+def _rewrite_request(question, history, turns):
+    """Write the chat and the follow-up as one message for rewriting.
 
     Args:
+        question: The follow-up message.
         history: Earlier ``role`` / ``content`` messages.
+        turns: How many earlier question/answer pairs to show.
 
     Returns:
-        str or None: The last user question, if any.
+        str: Text like ``User: ...`` / ``Assistant: ...`` / ``Follow-up:``.
     """
-    for msg in reversed(history or []):
-        if msg["role"] == "user":
-            return msg["content"]
-    return None
+    lines = []
+    for msg in history[-2 * turns:]:
+        text = msg["content"]
+        if msg["role"] == "assistant":
+            text = text[:REWRITE_ANSWER_CHARS]
+        lines.append(f"{msg['role'].title()}: {text}")
+    return "Chat:\n" + "\n\n".join(lines) + f"\n\nFollow-up: {question}"
+
+
+def rewrite_question(question, history, stream_fn=stream_chat, turns=2):
+    """Turn a follow-up into a standalone question.
+
+    "what that algo means" after a CART question becomes something like
+    "What does the CART algorithm mean?". Without history, or if the
+    rewrite fails, the question is returned unchanged.
+
+    Args:
+        question: The user's message.
+        history: Earlier ``role`` / ``content`` messages.
+        stream_fn: Streaming chat function (replaced in tests).
+        turns: How many earlier question/answer pairs to use.
+
+    Returns:
+        str: A standalone question.
+    """
+    if not history:
+        return question
+    try:
+        reply = "".join(stream_fn(REWRITE_PROMPT, [{
+            "role": "user",
+            "content": _rewrite_request(question, history, turns)}]))
+    except Exception:  # a failed rewrite must not stop the answer
+        return question
+    lines = [line.strip() for line in reply.strip().splitlines()
+             if line.strip()]
+    if not lines:
+        return question
+    text = re.sub(r"^(standalone )?question:\s*", "",
+                  lines[0].strip("\"'* "),
+                  flags=re.IGNORECASE).strip("\"'* ")
+    return text if 0 < len(text) <= MAX_QUESTION_CHARS else question
 
 
 def format_sources(hits):
@@ -135,7 +171,23 @@ def format_sources(hits):
     return "\n\n---\n\n".join(blocks)
 
 
-def build_messages(question, hits, history=None, turns=HISTORY_TURNS):
+def same_question(a, b):
+    """Check if two questions match, ignoring case and punctuation.
+
+    Args:
+        a: First question.
+        b: Second question.
+
+    Returns:
+        bool: True if only case, spaces or punctuation differ.
+    """
+    def norm(text):
+        return re.sub(r"\W+", "", text.lower())
+    return norm(a) == norm(b)
+
+
+def build_messages(question, hits, history=None, turns=HISTORY_TURNS,
+                   standalone=None):
     """Build the chat messages sent to the model.
 
     Earlier turns are sent as plain text (without their old sources) so
@@ -146,6 +198,8 @@ def build_messages(question, hits, history=None, turns=HISTORY_TURNS):
         hits: Retrieved hits for this question.
         history: Earlier ``role`` / ``content`` messages, oldest first.
         turns: How many earlier question/answer pairs to keep.
+        standalone: The rewritten question, added as "Meaning" when it
+            differs from ``question``.
 
     Returns:
         list: Chat messages, the last one from the user.
@@ -154,8 +208,11 @@ def build_messages(question, hits, history=None, turns=HISTORY_TURNS):
             for m in (history or [])[-2 * turns:]]
     while past and past[0]["role"] != "user":
         past.pop(0)
+    asked = f"Question: {question}"
+    if standalone and not same_question(standalone, question):
+        asked += f"\n(Meaning: {standalone})"
     prompt = (f"Sources from my notebooks:\n\n{format_sources(hits)}\n\n"
-              f"Question: {question}")
+              f"{asked}")
     return [*past, {"role": "user", "content": prompt}]
 
 
@@ -230,6 +287,9 @@ def answer(question, k=DEFAULT_K, kind=None, notebook=None, history=None,
            search_fn=search, stream_fn=stream_chat):
     """Retrieve sources and start streaming an answer.
 
+    A follow-up is first rewritten as a standalone question, which is
+    used for the search and shown to the model as the meaning.
+
     Args:
         question: The user's question.
         k: Number of sources.
@@ -240,16 +300,17 @@ def answer(question, k=DEFAULT_K, kind=None, notebook=None, history=None,
         stream_fn: Streaming chat function (replaced in tests).
 
     Returns:
-        tuple: ``(hits, stream)`` where ``stream`` yields answer text.
-        With no hits the stream says so without calling the model.
+        tuple: ``(hits, stream, query)`` where ``stream`` yields answer
+        text and ``query`` is the question that was searched. With no
+        hits the stream says so without calling the model.
     """
-    hits = retrieve(question, k, kind, notebook, search_fn,
-                    previous=last_question(history))
+    query = rewrite_question(question, history, stream_fn)
+    hits = retrieve(query, k, kind, notebook, search_fn)
     if not hits:
         return hits, iter(["I found nothing in the notebooks for this "
-                           "filter. Try removing the filters."])
-    messages = build_messages(question, hits, history)
-    return hits, tidy_stream(stream_fn(SYSTEM_PROMPT, messages))
+                           "filter. Try removing the filters."]), query
+    messages = build_messages(question, hits, history, standalone=query)
+    return hits, tidy_stream(stream_fn(SYSTEM_PROMPT, messages)), query
 
 
 def main(argv=None):
@@ -266,7 +327,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    hits, stream = answer(args.question, args.k, args.kind, args.notebook)
+    hits, stream, _ = answer(args.question, args.k, args.kind, args.notebook)
     text = ""
     for piece in stream:
         text += piece
