@@ -154,16 +154,18 @@ if prompt:
     with st.chat_message("assistant"):
         try:
             with st.status("Searching your notebooks", type="step") as box:
-                hits, stream = rag.answer(
+                hits, stream, query = rag.answer(
                     prompt, k=k, kind=KINDS[kind_label or "All"],
                     notebook=notebook.strip() or None, history=history,
                     stream_fn=lambda system, msgs: llm.stream_chat(
                         system, msgs, settings, client))
                 ids = ", ".join(dict.fromkeys(h["notebook_id"]
                                               for h in hits))
-                box.update(label=f"Found {len(hits)} sources"
-                           + (f" in notebooks {ids}" if ids else ""),
-                           state="complete")
+                label = f"Found {len(hits)} sources" + (
+                    f" in notebooks {ids}" if ids else "")
+                if not rag.same_question(query, prompt):
+                    label = f"Searched “{query}” · {label}"
+                box.update(label=label, state="complete")
             text = st.write_stream(stream, cursor=":primary[▍]")
         except Exception as err:  # keep the chat usable
             messages.pop()

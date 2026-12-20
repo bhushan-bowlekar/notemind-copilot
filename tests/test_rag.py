@@ -76,28 +76,74 @@ def test_retrieve_asks_for_double_and_passes_filters():
     assert len(out) == 4
 
 
-def test_retrieve_follow_up_also_searches_with_previous_question():
-    """A follow-up searches twice and keeps the best score per chunk."""
-    queries = []
-
-    def fake_search(q, k, kind, notebook):
-        queries.append(q)
-        if "groupby" in q:
-            return [{**hit("26", 0, 1), "score": 0.8}]
-        return [{**hit("9", 0, 1), "score": 0.3}]
-
-    out = rag.retrieve("explain simply", k=2, search_fn=fake_search,
-                       previous="what is groupby")
-    assert queries == ["explain simply", "what is groupby\nexplain simply"]
-    assert [h["notebook_id"] for h in out] == ["26", "9"]
+HISTORY = [{"role": "user", "content": "cart algorithm in which notebook"},
+           {"role": "assistant", "content": "Notebook 129 [1]. " + "x" * 900}]
 
 
-def test_last_question_finds_latest_user_message():
-    """The last user turn is used as the previous question."""
-    history = [{"role": "user", "content": "q1"},
-               {"role": "assistant", "content": "a1"}]
-    assert rag.last_question(history) == "q1"
-    assert rag.last_question([]) is None
+def fake_rewriter(reply):
+    """Make a fake stream function that answers with ``reply``.
+
+    Args:
+        reply: Text the fake model returns.
+
+    Returns:
+        function: ``(system, messages)`` -> iterator, recording its calls
+        in ``.calls``.
+    """
+    def stream(system, messages):
+        stream.calls.append((system, messages))
+        return iter([reply])
+    stream.calls = []
+    return stream
+
+
+def test_rewrite_question_without_history_skips_the_model():
+    """A first question is used as it is, with no model call."""
+    fake = fake_rewriter("should not be used")
+    assert rag.rewrite_question("what is cart", [], fake) == "what is cart"
+    assert fake.calls == []
+
+
+def test_rewrite_question_uses_chat_and_trims_long_answers():
+    """The rewrite sees the chat, with long answers cut short."""
+    fake = fake_rewriter("What does the CART algorithm mean?")
+    out = rag.rewrite_question("what that algo means", HISTORY, fake)
+    assert out == "What does the CART algorithm mean?"
+    system, messages = fake.calls[0]
+    assert system == rag.REWRITE_PROMPT
+    content = messages[0]["content"]
+    assert "User: cart algorithm in which notebook" in content
+    assert content.endswith("Follow-up: what that algo means")
+    assert "x" * (rag.REWRITE_ANSWER_CHARS + 1) not in content
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ('Question: "What is CART?"\n\nextra line', "What is CART?"),
+    ("**Standalone question: What is CART?**", "What is CART?"),
+    ("   ", "what that algo means"),
+    ("y" * 400, "what that algo means"),
+])
+def test_rewrite_question_cleans_or_rejects_reply(reply, expected):
+    """Labels and quotes are removed; empty or huge replies are ignored."""
+    out = rag.rewrite_question("what that algo means", HISTORY,
+                               fake_rewriter(reply))
+    assert out == expected
+
+
+def test_rewrite_question_falls_back_on_error():
+    """If the rewrite call fails, the original question is used."""
+    def broken(system, messages):
+        raise RuntimeError("network down")
+
+    assert rag.rewrite_question("q", HISTORY, broken) == "q"
+
+
+def test_same_question_ignores_case_and_punctuation():
+    """Only real wording changes count as a different question."""
+    assert rag.same_question("how does groupby work",
+                             "How does groupby work?")
+    assert not rag.same_question("what that algo means",
+                                 "What does the CART algorithm mean?")
 
 
 # ---- prompt building --------------------------------------------------
@@ -175,12 +221,14 @@ def test_answer_streams_from_model_with_system_prompt():
         seen.update(system=system, messages=messages)
         yield "Hello [1]"
 
-    hits, stream = rag.answer(
+    hits, stream, query = rag.answer(
         "q", k=2, search_fn=lambda *a, **kw: [hit("1", 0, 1)],
         stream_fn=fake_stream)
     assert "".join(stream) == "Hello [1]"
     assert seen["system"] == rag.SYSTEM_PROMPT
     assert len(hits) == 1
+    assert query == "q"
+    assert "Meaning" not in seen["messages"][-1]["content"]
 
 
 def test_answer_without_hits_skips_the_model():
@@ -188,10 +236,36 @@ def test_answer_without_hits_skips_the_model():
     def boom(*args):
         raise AssertionError("model should not be called")
 
-    hits, stream = rag.answer("q", search_fn=lambda *a, **kw: [],
-                              stream_fn=boom)
+    hits, stream, _ = rag.answer("q", search_fn=lambda *a, **kw: [],
+                                 stream_fn=boom)
     assert hits == []
     assert "nothing" in "".join(stream)
+
+
+def test_answer_follow_up_searches_rewritten_question():
+    """A follow-up searches the rewrite and shows it as the meaning."""
+    searched = []
+    sent = []
+
+    def fake_search(q, k, kind, notebook):
+        searched.append(q)
+        return [hit("129", 0, 1)]
+
+    def fake_stream(system, messages):
+        sent.append((system, messages))
+        if system == rag.REWRITE_PROMPT:
+            return iter(["What does the CART algorithm mean?"])
+        return iter(["CART is ... [1]"])
+
+    hits, stream, query = rag.answer("what that algo means",
+                                     history=HISTORY,
+                                     search_fn=fake_search,
+                                     stream_fn=fake_stream)
+    assert "".join(stream) == "CART is ... [1]"
+    assert query == searched[0] == "What does the CART algorithm mean?"
+    last = sent[-1][1][-1]["content"]
+    assert last.endswith("Question: what that algo means\n"
+                         "(Meaning: What does the CART algorithm mean?)")
 
 
 # ---- llm providers ----------------------------------------------------
