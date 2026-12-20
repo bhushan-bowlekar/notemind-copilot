@@ -87,3 +87,9 @@ target/
 
 # Mypy cache
 .mypy_cache/
+
+# notemind-copilot: local venv and Google login secrets
+myenv/
+secrets/
+client_secret*.json
+token*.json
